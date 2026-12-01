@@ -1,0 +1,4 @@
+interface:
+  display_name: "C++ 컨테이너 함수 최적화"
+  short_description: "동일 계약의 STD 비교와 ISA별 어셈블리·PMU로 컨테이너 병목을 검증합니다"
+  default_prompt: "$optimize-cpp-containers 스킬로 이 컨테이너 함수를 같은 계약의 std 구현과 비교하고, 가장 큰 병목을 최적화한 뒤 ISA별 실측과 채택 결과를 보여줘."
