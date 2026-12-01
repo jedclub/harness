@@ -1,0 +1,4 @@
+interface:
+  display_name: "C++ 클래스·구조체 배치 최적화"
+  short_description: "클래스·구조체의 접근 순서와 ECS 배치를 추적하고 실측으로 최적화"
+  default_prompt: "$optimize-cpp-object-layout를 사용해 이 클래스나 구조체의 필드 접근 순서와 ECS 배치를 추적하고, 대상 CPU에서 개선을 검증해 줘."
