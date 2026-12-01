@@ -1,4 +1,4 @@
 interface:
   display_name: "C++ 함수 최적화"
-  short_description: "핫 함수의 알고리즘과 ISA 파이프라인을 ASM과 PMU로 최적화"
-  default_prompt: "$optimize-cpp-functions를 사용해 이 함수의 실제 호출 경로에서 병목을 찾고, 대상 CPU의 기계어와 실측으로 개선을 검증해 줘."
+  short_description: "C++ 핫 함수의 병목을 찾아 코드를 개선하고 Release 실측으로 검증"
+  default_prompt: "$optimize-cpp-functions를 사용해 이 함수의 실제 호출 경로를 개선하고 정확성과 Release 성능을 검증한 뒤, 대상 CPU의 기계어와 PMU로 근거를 보여 줘."
