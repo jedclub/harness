@@ -24,7 +24,7 @@
 
 제네릭 C++은 소스 표현이다. 컴파일러는 같은 식을 스칼라 정수, SIMD 또는 둘 사이의 이동으로 구현할 수 있다. 예를 들어 `unsigned` 인자에 `std::popcount`를 적용하는 함수를 Clang 23.1.4, C++23 `-O3`로 역어셈블했다. x86-64 `-mpopcnt`는 정수 `POPCNT`, AArch64 `-march=armv8-a`는 `FMOV → CNT V0.8B, V0.8B → ADDV → FMOV`, `-march=armv8-a+cssc`는 정수 `CNT W0, W0`를 생성했다. 인라인 후에는 입력과 결과가 머무는 레지스터가 달라질 수 있으므로 실제 호출자에서 어느 자원을 쓰는지 다시 본다.
 
-1. **겹칠 수 있는 작업을 찾는다.** 블록 하나의 `로드 → 벡터 비교 → 마스크 추출 → 스칼라 소비`에서 각 결과의 사용처를 표시한다. 같은 블록의 소비는 추출을 기다린다. 다음 블록의 주소·비교가 이전 소비와 독립이면 두 블록에 걸쳐 명령을 겹칠 수 있다. 로드·스토어 유닛과 주소 생성, 정수·벡터 실행 포트, 셔플, 프런트엔드 발행 폭 중 무엇을 공유하는지 해당 코어에서 확인한다. 제네릭 기본 경로는 대조군으로 두고, 루프 진입 전에 선택한 백엔드가 각 원소를 한 번 처리하도록 구성한다.
+1. **겹칠 수 있는 작업을 찾는다.** 블록 하나의 `로드 → 벡터 비교 → 마스크 추출 → 스칼라 소비`에서 각 결과의 사용처를 표시한다. 레지스터 리네이밍으로 이름 재사용에 따른 의존을 풀어도 같은 블록의 소비는 추출을 기다린다. 다음 블록의 주소·비교가 독립이면 이전 소비와 겹칠 수 있다. 제조사 코어 가이드에서 스칼라 ALU, 벡터 정수 ALU, FP/FMA, 셔플, AGU, load/store, 해당하는 행렬 유닛과 프런트엔드 중 두 코드 경로가 공유하는 자원을 찾는다. 언롤 전후의 디코드 병목과 spill/reload를 확인한다. 제네릭 기본 경로를 대조군으로 두고 선택한 백엔드가 각 원소를 한 번 처리하도록 구성한다. [Intel 최적화 매뉴얼](https://www.intel.com/content/www/us/en/developer/articles/technical/intel64-and-ia32-architectures-optimization.html) · [AMD Family 17h 가이드](https://docs.amd.com/v/u/en-US/55723_3.01_PUB) · [Arm Neoverse N2 명령 특성 표](https://documentation-service.arm.com/static/60ad18a5982fc7708ac1cde8#page=15)
 2. **블록을 몇 개 동시에 진행할지 계산한다.** 같은 크기의 블록 하나를 기준으로, 각 반복 의존 고리의 총 지연을 그 고리가 걸치는 블록 수로 나눈다. 각 자원도 블록당 수요를 사이클당 용량으로 나눈다. 같은 포트를 공유하는 수요는 합산하고, 여러 포트 중 하나를 쓸 수 있는 작업은 가장 바쁜 포트의 부하가 최소가 되도록 한 번씩 배분한다. 의존과 자원 비용 중 가장 큰 값이 정상 상태에서 새 블록을 시작할 간격의 낙관적 하한(사이클/블록)이다. 블록당 누산 갱신이 한 번이고 독립 누산기로 결과를 합쳐도 계약이 같다면, 갱신 지연 `L`을 목표 간격 `I`로 가리는 데 적어도 `ceil(L/I)`개가 필요하다. 예컨대 4사이클 지연에 2사이클/블록이 목표면 두 개부터 시험한다. 메모리 대역폭이 이미 한계면 블록당 이동 바이트를 줄이는 쪽을 먼저 검토한다. [LLVM의 부분 언롤 비용 모델](https://llvm.org/docs/Vectorizers.html#partial-unrolling-during-vectorization)
 3. **시작·반복·마무리 비용을 모두 포함한다.** 아래는 일치 바이트의 *개수*를 구할 때 완전한 블록만 세는 C++23 후보다. `mask_at(i)`는 범위 안의 독립 블록을 읽고 원소당 한 비트인 unsigned 정수 마스크를 돌려준다. 첫 마스크를 준비하고, 반복에서는 다음 마스크 생성과 이전 마스크 소비를 함께 노출한다. 마지막 마스크를 소비한 뒤 호출자가 남은 바이트를 한 번 처리한다. 블록 사이의 상태는 지역 값으로 전달하고, 최종 코드에서 호출·중간 저장·재로드가 남는지 확인한다. 임시 배열이 필요한 후보는 그 배열을 쓰고 읽는 바이트까지 비용에 넣는다.
 
@@ -68,6 +68,14 @@ constexpr std::size_t count_full_blocks(std::size_t blocks, const auto& mask_at)
 | 상수 표나 비트 패킹이 이득이다 | 같은 값 집합, 동일한 소유·갱신 의미와 접근 분포 | 표 생성·디코딩 위치를 표시하고 작은 hot set과 재사용 간격이 긴 경우를 잰다. 배열 축소량, 라인 접근 수, 마스크·시프트와 부분 쓰기 비용을 기록한다. |
 
 캐시 오염이 의심되면 같은 hot set을 먼저 예열한다. 한쪽에서만 중간 버퍼를 순회하거나 쓰고, 직후 원래 hot set을 다시 읽는 비용과 L1D 이벤트를 양쪽에서 잰다. 최초 순회의 필수 미스와 후속 재사용 시의 축출 비용을 구별할 수 있다.
+
+<a id="width-and-dispatch"></a>
+
+## 벡터 폭과 런타임 디스패치를 검증한다
+
+- **x86-64.** 마스크 열거에 쓰는 BMI와 내적에 쓰는 VNNI 등 실제 명령의 CPUID 확장을 확인한다. AVX 계열은 OSXSAVE가 있을 때 `XGETBV(0)`으로 XMM·YMM 상태를 검사한다. AVX-512는 추가 opmask·ZMM 상태와 연산별 하위 확장이 필요하다. MMX는 x87 상태 공유와 복귀 비용을, legacy SSE와 AVX 혼용은 실제 호출 경계의 전환 비용을 포함한다. [Intel 기본 아키텍처 매뉴얼](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf)
+- **ARM64.** Linux는 `getauxval`로 `AT_HWCAP`·`AT_HWCAP2`를 읽는다. 예를 들어 Advanced SIMD 정수 내적은 `HWCAP_ASIMDDP`, 해당 I8MM 행렬곱은 `HWCAP2_I8MM`을 검사한다. 다른 OS는 플랫폼 기능 조회 API를 쓴다. SVE/SVE2는 현재 스레드의 VL과 유효 lane으로 꼬리를 처리한다. DotProd·I8MM·SME 후보는 부호·누산 폭·패킹을 맞추고, SME는 스트리밍 벡터 길이(SVL), 모드 전환과 ZA 상태의 호출 비용을 포함한다. [Linux ARM64 HWCAP](https://docs.kernel.org/arch/arm64/elf_hwcaps.html) · [Linux SVE ABI](https://docs.kernel.org/arch/arm64/sve.html) · [Linux SME ABI](https://docs.kernel.org/arch/arm64/sme.html)
+- **오버로드별 선택.** 인라인 저장소·힙·부분 범위에서 같은 유효 바이트와 종료 위치를 주고 폭에 따른 내부 분할 실행, 마스크 추출, 라인·페이지 경계 접근을 비교한다. 짧은 호출의 디스패치 비용과 긴 반복의 실효 클록·온도·전력 변화를 측정한다. LTO 후 기본 진입점과 폴백의 명령 범위를 확인하고, 지원 기능을 제한해 하위 경로에서도 같은 결과·반환 위치·메모리 경계를 검증한다.
 
 <a id="simd-masks"></a>
 
@@ -133,8 +141,11 @@ perf stat -e '{branches,branch-misses}' -- "$bench_exe" "${participant_args[@]}"
 | 지표 | 분모와 해석 |
 | --- | --- |
 | ns/op, cycles/op, instructions/op | 같은 구간에 완료한 논리 연산 수로 나눈다. 성공·실패가 섞인 경우 비교 계약에 맞는 분모를 함께 기록한다. |
-| IPC | 같은 구간·스레드에서 함께 센 retired instructions / cycles. IPC가 올라도 처리한 일이나 명령 수가 늘면 연산당 시간이 길어질 수 있다. |
+| IPC·CPI, 지연·처리량 | 같은 구간·스레드에서 함께 센 retired instructions/cycles와 그 역수를 구한다. 단일 조회의 지연과 독립 입력을 연속 처리한 원소/s를 각각 기록한다. 조기 종료는 호출 수와 실제 방문 원소 수도 남긴다. |
+| 실행 유닛 | 코어가 제공하는 포트 발행량(μops/cycle)이나 유닛 활성 사이클 비율(%)을 이벤트 정의·분모와 함께 기록한다. 해당 이벤트가 없으면 활용률은 `unavailable`로 둔다. |
 | 분기 | 동일 그룹의 branch misses / branches와 branch misses/op를 함께 본다. 실제 ASM에서 데이터 분기와 루프 종료 분기를 구분한다. |
 | L1D | CPU가 제공하는 load access, miss, refill의 이벤트명·범위·단위를 기록한다. 서로 대응하는 요청과 미스일 때만 `1 − misses/accesses`로 적중률을 구한다. refill/op 또는 전체 cache-misses만 얻었으면 그 이름·단위로 보고한다. |
+| 메모리 효율 | 유효 바이트와 측정한 계층의 전송 바이트를 같은 구간에서 비교한다. 의존 인덱스를 따라가는 조회 지연과 연속 스캔의 GB/s를 작업 집합별로 확인한다. |
+| 전성비 | 같은 주파수 정책·전력 제한에서 열이 안정된 뒤 실제 클록과 온도를 기록한다. 동일 도메인의 에너지 차이로 J/호출, 원소/J, 평균 전력(W)을 구한다. 센서가 패키지 전체를 계측하면 그 범위와 동시 부하를 적는다. [Linux 에너지 계수기](https://docs.kernel.org/power/powercap/powercap.html) |
 
 이벤트 그룹의 실제 실행 비율(time running / time enabled), multiplexing, 스레드 범위, 코어 이동과 SMT 경합을 확인한다. 제한된 카운터 슬롯은 관련된 분자·분모를 묶고 그룹을 나눠 수집한다. 권한 부족·미지원은 원인과 `unavailable`로 남긴다. 하드웨어 계수기는 원인 가설을 좁히고, 제품 판단에는 같은 조건의 실행 시간과 정확성 결과를 사용한다.
